@@ -1,168 +1,82 @@
-"""Fastest maze shortest-path solver (Python 3.13, standard library only).
+#!/usr/bin/env python3
+"""Maze shortest path: bitboard BFS for open grids, cell BFS for corridors.
 
-Reads the sole file in /input/<id>.in, writes one answer line per maze to
-/output/<id>.out.  Mazes are separated by exactly one empty line; each is a
-rectangular grid of '#', '.', 'S', 'E'.  Answer: fewest 4-directional moves
-from S to E, or -1 when unreachable.
-
-Strategy (hybrid, chosen per maze by a small cost model):
-  * No walls, a single row/column, or S next to E: answered directly.
-  * Open / sparse mazes: level-at-a-time bitboard BFS.  The whole grid is
-    one Python int (one bit per cell, one padding wall column per row);
-    each BFS level is a handful of bigint shifts/ors/ands, so a level
-    costs O(grid bits) in C instead of O(frontier cells) in Python.
-  * Dense / corridor mazes (perfect mazes, serpentines), where the path
-    can be thousands of levels long and bitboard cost grows with
-    path length x grid size: bidirectional BFS over a padded bytearray,
-    expanding the smaller frontier, visited marks written into the grid.
-  * Safety net: a bitboard run whose frontier stays tiny (a corridor the
-    cost model did not predict) is aborted early and restarted with the
-    bidirectional cell BFS, bounding the wasted work to a few dozen
-    bitboard levels.
-
-MAKEFUN_INPUT_DIR / MAKEFUN_OUTPUT_DIR override /input and /output for
-local testing; the defaults are the competition paths.  Verified against
-all three public kit examples before submission.
+Reads the only file in /input, writes one answer per maze to /output.
+Mazes are separated by one empty line; answer is fewest 4-way moves
+from S to E, or -1 when unreachable. Standard library only.
+Verified against all three public kit examples before submission.
 """
-
 import os
 
-# Bytes translation table: '.'/'S'/'E' -> '1', everything else -> '0'.
-# Applied to a maze (rows joined by '\n', one trailing '\n' appended) it
-# yields a binary string whose newline positions become the padding wall
-# column, ready for int(..., 2).  Bit order is reversed (first cell is the
-# most significant bit); shifts are symmetric, so BFS is unaffected.
-_TAB = bytearray(b"0" * 256)
-for _ch in b".SE":
-    _TAB[_ch] = 49  # '1'
-_TAB = bytes(_TAB)
+TAB = bytearray(b"0" * 256)
+for ch in b".SE":
+    TAB[ch] = 49
+TAB = bytes(TAB)
 
 
-def _cell_bfs(m, cols):
-    """Bidirectional BFS on a wall-padded bytearray grid."""
+def cell_bfs(m, cols):
     w = cols + 2
-    # '#' border: top row, then each row wrapped in '#', then bottom row.
-    # Replacing '\n' with '##' supplies the right border of one row and
-    # the left border of the next in a single C-speed pass.
     grid = bytearray(b"#" * w + b"#" + m.replace(b"\n", b"##") + b"#" + b"#" * w)
-    s = grid.find(83)  # 'S'
-    e = grid.find(69)  # 'E'
+    start = grid.find(83)
+    goal = grid.find(69)
     dist = [0] * len(grid)
-    grid[s] = 65  # 'A': visited from S
-    grid[e] = 66  # 'B': visited from E
-    fa = [s]
-    fb = [e]
-    da = db = 0
-    g = grid
-    di = dist
-    while fa and fb:
-        if len(fa) <= len(fb):
-            da += 1
-            nf = []
-            ap = nf.append
-            for i in fa:
-                j = i - 1
-                v = g[j]
-                if v == 46:  # '.'
-                    g[j] = 65
-                    di[j] = da
-                    ap(j)
-                elif v == 66:
-                    return da + di[j]
-                j = i + 1
-                v = g[j]
-                if v == 46:
-                    g[j] = 65
-                    di[j] = da
-                    ap(j)
-                elif v == 66:
-                    return da + di[j]
-                j = i - w
-                v = g[j]
-                if v == 46:
-                    g[j] = 65
-                    di[j] = da
-                    ap(j)
-                elif v == 66:
-                    return da + di[j]
-                j = i + w
-                v = g[j]
-                if v == 46:
-                    g[j] = 65
-                    di[j] = da
-                    ap(j)
-                elif v == 66:
-                    return da + di[j]
-            fa = nf
+    grid[start] = 65
+    grid[goal] = 66
+    front_a = [start]
+    front_b = [goal]
+    depth_a = depth_b = 0
+    while front_a and front_b:
+        if len(front_a) <= len(front_b):
+            depth_a += 1
+            nxt = []
+            for i in front_a:
+                for j in (i - 1, i + 1, i - w, i + w):
+                    v = grid[j]
+                    if v == 46:
+                        grid[j] = 65
+                        dist[j] = depth_a
+                        nxt.append(j)
+                    elif v == 66:
+                        return depth_a + dist[j]
+            front_a = nxt
         else:
-            db += 1
-            nf = []
-            ap = nf.append
-            for i in fb:
-                j = i - 1
-                v = g[j]
-                if v == 46:
-                    g[j] = 66
-                    di[j] = db
-                    ap(j)
-                elif v == 65:
-                    return db + di[j]
-                j = i + 1
-                v = g[j]
-                if v == 46:
-                    g[j] = 66
-                    di[j] = db
-                    ap(j)
-                elif v == 65:
-                    return db + di[j]
-                j = i - w
-                v = g[j]
-                if v == 46:
-                    g[j] = 66
-                    di[j] = db
-                    ap(j)
-                elif v == 65:
-                    return db + di[j]
-                j = i + w
-                v = g[j]
-                if v == 46:
-                    g[j] = 66
-                    di[j] = db
-                    ap(j)
-                elif v == 65:
-                    return db + di[j]
-            fb = nf
+            depth_b += 1
+            nxt = []
+            for i in front_b:
+                for j in (i - 1, i + 1, i - w, i + w):
+                    v = grid[j]
+                    if v == 46:
+                        grid[j] = 66
+                        dist[j] = depth_b
+                        nxt.append(j)
+                    elif v == 65:
+                        return depth_b + dist[j]
+            front_b = nxt
     return -1
 
 
-def _bitboard_bfs(m, cols, s_idx, e_idx, cells, manhattan):
-    """Level-at-a-time bitboard BFS; returns None to request cell-BFS
-    fallback when the frontier stays corridor-tiny."""
-    w = cols + 1  # stride including the padding wall column
-    bits = (m + b"\n").translate(_TAB)
+def bitboard_bfs(m, cols, s_idx, e_idx, cells, manhattan):
+    stride = cols + 1
+    bits = (m + b"\n").translate(TAB)
     open_bits = int(bits, 2)
-    nbits = len(bits)
-    frontier = 1 << (nbits - 1 - s_idx)
-    ebit = 1 << (nbits - 1 - e_idx)
-    avail = open_bits ^ frontier  # open cells not yet reached
-    # A frontier that is still this small after 64+ levels is a corridor:
-    # it expands far cheaper cell-by-cell than by shifting a grid-sized
-    # bigint.  (Checked only every 64 levels, and not near the end of a
-    # run whose frontier is merely shrinking into the exit corner.)
-    d = 0
+    total = len(bits)
+    frontier = 1 << (total - 1 - s_idx)
+    goal_bit = 1 << (total - 1 - e_idx)
+    avail = open_bits ^ frontier
+    depth = 0
     while frontier:
-        d += 1
-        frontier = ((frontier << 1) | (frontier >> 1) |
-                    (frontier << w) | (frontier >> w)) & avail
-        if frontier & ebit:
-            return d
+        depth += 1
+        frontier = ((frontier << 1) | (frontier >> 1)
+                    | (frontier << stride) | (frontier >> stride)) & avail
+        if frontier & goal_bit:
+            return depth
         avail ^= frontier
-        if d & 63 == 0:
+        if depth & 63 == 0:
             pop = frontier.bit_count()
-            if d <= 256 and (pop < 12 or pop < cells // 8000):
-                return None  # corridor-like: hand over to cell BFS
-            if pop <= 4 and d > 2 * manhattan + 128:
-                return None  # long corridor tail: hand over to cell BFS
+            if depth <= 256 and (pop < 12 or pop < cells // 8000):
+                return None
+            if pop <= 4 and depth > 2 * manhattan + 128:
+                return None
     return -1
 
 
@@ -185,28 +99,14 @@ def solve_maze(m):
         return manhattan
     cells = rows * cols
     if cells <= 3000:
-        return _cell_bfs(m, cols)
-    # Cost model, in rough nanoseconds:
-    #   bitboard ~ levels x 0.17 ns per grid bit
-    #   cell BFS ~ open cells x 280 ns (bidirectional, visits a share)
-    # Expected path length grows with wall density: near-Manhattan for
-    # sparse grids, several times Manhattan for perfect/serpentine ones.
+        return cell_bfs(m, cols)
     density = walls / cells
-    if density < 0.20:
-        factor = 1.1
-    elif density < 0.35:
-        factor = 1.4
-    elif density < 0.45:
-        factor = 2.2
-    else:
-        factor = 4.0
-    bit_cost = manhattan * factor * cells * 0.17
-    cell_cost = (cells - walls) * 280.0
-    if bit_cost < cell_cost:
-        ans = _bitboard_bfs(m, cols, s_idx, e_idx, cells, manhattan)
+    factor = 1.1 if density < 0.20 else 1.4 if density < 0.35 else 2.2 if density < 0.45 else 4.0
+    if manhattan * factor * cells * 0.17 < (cells - walls) * 280.0:
+        ans = bitboard_bfs(m, cols, s_idx, e_idx, cells, manhattan)
         if ans is not None:
             return ans
-    return _cell_bfs(m, cols)
+    return cell_bfs(m, cols)
 
 
 def main():
